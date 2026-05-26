@@ -21,6 +21,8 @@ const LOG_FILE =
   "/Users/alexdunne/adunne09/opencode-voice-agent/voice-plugin.log";
 const SPEECH_LOG_FILE =
   "/Users/alexdunne/adunne09/opencode-voice-agent/speech-to-speech.log";
+const SPEECH_TO_SPEECH_DIR = `${import.meta.dir}/../speech-to-speech`;
+const VOICE_DEVICE_SETTINGS_KEY = "voice.deviceSettings";
 const OPENCODE_SSE_EVENT_TYPES = [
   "session.error",
   "message.updated",
@@ -35,6 +37,30 @@ type VoiceStatus =
   | { phase: "error"; message: string };
 
 const idleStatus: VoiceStatus = { phase: "idle" };
+
+type AudioDevice = {
+  id: string;
+  name: string;
+  hostapi: string;
+  index: number;
+};
+
+type AudioDevices = {
+  inputs: AudioDevice[];
+  outputs: AudioDevice[];
+  system_default: { input: null; output: null };
+};
+
+type AudioSettings = {
+  desired: { input: string | number | null; output: string | number | null };
+  effective: { input: string | null; output: string | null };
+  fallback_reason: string | null;
+};
+
+type SavedDeviceSettings = {
+  input: string | null;
+  output: string | null;
+};
 
 async function log(message: string) {
   await appendFile(LOG_FILE, `${new Date().toISOString()} ${message}\n`).catch(
@@ -156,10 +182,6 @@ function command(api: TuiPluginApi) {
     "--log_level",
     "debug",
     "--smart_turn",
-    "--local_audio_input_device",
-    "4",
-    "--local_audio_output_device",
-    "2",
     "--stream_batch_sentences",
     "1",
   ];
@@ -248,6 +270,47 @@ async function setVoiceEnabled(enabled: boolean) {
   return result;
 }
 
+function savedDeviceSettings(api: TuiPluginApi): SavedDeviceSettings {
+  const saved = api.kv.get<SavedDeviceSettings | undefined>(
+    VOICE_DEVICE_SETTINGS_KEY,
+  );
+  return {
+    input: typeof saved?.input === "string" ? saved.input : null,
+    output: typeof saved?.output === "string" ? saved.output : null,
+  };
+}
+
+function saveDeviceSettings(api: TuiPluginApi, settings: SavedDeviceSettings) {
+  api.kv.set(VOICE_DEVICE_SETTINGS_KEY, settings);
+}
+
+async function audioDevices() {
+  return await json<AudioDevices>(`${PIPELINE_CONTROL_URL}/audio/devices`);
+}
+
+async function audioSettings() {
+  return await json<AudioSettings>(`${PIPELINE_CONTROL_URL}/audio/settings`);
+}
+
+async function setAudioSettings(settings: Partial<SavedDeviceSettings>) {
+  const result = await json<AudioSettings>(
+    `${PIPELINE_CONTROL_URL}/audio/settings`,
+    {
+      method: "PUT",
+      body: JSON.stringify(settings),
+    },
+  );
+  await log(
+    `audio settings input=${String(result.desired.input)} output=${String(result.desired.output)} fallback=${result.fallback_reason ?? "none"}`,
+  );
+  return result;
+}
+
+async function applySavedDeviceSettings(api: TuiPluginApi) {
+  const settings = savedDeviceSettings(api);
+  await setAudioSettings(settings);
+}
+
 async function setOpencodeSession(sessionID: string | null) {
   const result = await json<{ session_id: string | null }>(
     `${OPENCODE_CONTROL_URL}/opencode/session`,
@@ -321,7 +384,10 @@ function startSpeechToSpeech(api: TuiPluginApi) {
   let starting: Promise<void> | undefined;
 
   const ensureStarted = async () => {
-    if (await serviceReady()) return;
+    if (await serviceReady()) {
+      await applySavedDeviceSettings(api);
+      return;
+    }
     if (api.lifecycle.signal.aborted)
       throw new Error("plugin disposed before speech-to-speech was ready");
     if (!starting) {
@@ -340,7 +406,7 @@ function startSpeechToSpeech(api: TuiPluginApi) {
           `\n${new Date().toISOString()} starting speech-to-speech\n`,
         ).catch(() => {});
         subprocess = Bun.spawn(argv, {
-          cwd: "/Users/alexdunne/adunne09/speech-to-speech",
+          cwd: SPEECH_TO_SPEECH_DIR,
           stdout: "pipe",
           stderr: "pipe",
           stdin: "ignore",
@@ -353,6 +419,7 @@ function startSpeechToSpeech(api: TuiPluginApi) {
           void log(`speech-to-speech exited code=${code}`);
         });
         await waitForServiceReady();
+        await applySavedDeviceSettings(api);
         await log(`speech-to-speech ready baseUrl=${OPENCODE_PROXY_URL}`);
       })().finally(() => {
         starting = undefined;
@@ -407,6 +474,104 @@ async function refreshStatus(setStatus: Setter<VoiceStatus>) {
     (await isVoiceEnabled().catch(() => false))
       ? { phase: "recording" }
       : idleStatus,
+  );
+}
+
+function settingLabel(value: string | number | null, devices: AudioDevice[]) {
+  if (value === null) return "System default";
+  const device = devices.find((candidate) => candidate.id === value);
+  if (device) return device.name;
+  return `${String(value)} (unavailable, using default)`;
+}
+
+function showDevicePicker(
+  api: TuiPluginApi,
+  kind: "input" | "output",
+  devices: AudioDevice[],
+) {
+  const saved = savedDeviceSettings(api);
+  const current = saved[kind];
+  api.ui.dialog.replace(() =>
+    api.ui.DialogSelect<string | null>({
+      title: kind === "input" ? "Select microphone" : "Select speaker",
+      placeholder: "Filter devices",
+      current,
+      options: [
+        {
+          title: "System default",
+          value: null,
+          description: "Follow the current system default device",
+        },
+        ...devices.map((device) => ({
+          title: device.name,
+          value: device.id,
+          description: device.hostapi,
+        })),
+      ],
+      onSelect: (option) => {
+        const next = { ...saved, [kind]: option.value };
+        saveDeviceSettings(api, next);
+        void setAudioSettings({
+          [kind]: option.value,
+        } as Partial<SavedDeviceSettings>).then((settings) => {
+          api.ui.toast({
+            variant: settings.fallback_reason ? "warning" : "success",
+            message: settings.fallback_reason ?? "Voice device updated",
+          });
+        });
+        api.ui.dialog.clear();
+      },
+    }),
+  );
+}
+
+async function showVoiceSettings(
+  api: TuiPluginApi,
+  ensureSpeechToSpeech: () => Promise<void>,
+) {
+  await ensureSpeechToSpeech();
+  const [devices, settings] = await Promise.all([
+    audioDevices(),
+    audioSettings(),
+  ]);
+  const desired = settings.desired;
+  api.ui.dialog.replace(() =>
+    api.ui.DialogSelect<"input" | "output" | "reset">({
+      title: "Voice settings",
+      options: [
+        {
+          title: `Microphone: ${settingLabel(desired.input, devices.inputs)}`,
+          value: "input",
+          description: "Change the voice input device",
+        },
+        {
+          title: `Speaker: ${settingLabel(desired.output, devices.outputs)}`,
+          value: "output",
+          description: "Change the voice output device",
+        },
+        {
+          title: "Reset to system defaults",
+          value: "reset",
+          description: "Clear selected microphone and speaker",
+        },
+      ],
+      onSelect: (option) => {
+        if (option.value === "reset") {
+          const next = { input: null, output: null };
+          saveDeviceSettings(api, next);
+          void setAudioSettings(next).then(() =>
+            api.ui.toast({ variant: "success", message: "Voice devices reset" }),
+          );
+          api.ui.dialog.clear();
+          return;
+        }
+        showDevicePicker(
+          api,
+          option.value,
+          option.value === "input" ? devices.inputs : devices.outputs,
+        );
+      },
+    }),
   );
 }
 
@@ -517,6 +682,38 @@ const tui: TuiPlugin = async (api) => {
             );
           }
         },
+      },
+      {
+        namespace: "palette",
+        name: "voice.settings",
+        title: "Voice settings",
+        desc: "Change voice microphone and speaker",
+        slashName: "voice-settings",
+        run: async () => {
+          try {
+            await log("voice.settings invoked");
+            await showVoiceSettings(api, ensureSpeechToSpeech);
+          } catch (error) {
+            api.ui.toast({
+              variant: "error",
+              message: error instanceof Error ? error.message : String(error),
+            });
+            await log(
+              `voice.settings error=${error instanceof Error ? error.stack : String(error)}`,
+            );
+          }
+        },
+      },
+    ],
+  });
+
+  api.keymap.registerLayer({
+    mode: "base",
+    bindings: [
+      {
+        key: "<leader>v",
+        cmd: "voice.toggle",
+        desc: "Toggle voice agent",
       },
     ],
   });

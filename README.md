@@ -1,3 +1,15 @@
+Clone with submodules:
+
+```
+git clone --recurse-submodules git@github.com:adunne09/opencode-voice-agent.git
+```
+
+For an existing checkout:
+
+```
+git submodule update --init --recursive
+```
+
 ```
 uv run speech-to-speech \
   --mode local \
@@ -11,8 +23,6 @@ uv run speech-to-speech \
   --kokoro_voice bm_fable \
   --enable_live_transcription \
   --smart_turn \
-  --local_audio_input_device 4 \
-  --local_audio_output_device 2 \
   --stream_batch_sentences 1
 ```
 
@@ -30,7 +40,5 @@ uv run speech-to-speech \
   --qwen3_tts_mlx_quantization 6bit \
   --enable_live_transcription \
   --smart_turn \
-  --local_audio_input_device 4 \
-  --local_audio_output_device 2 \
   --stream_batch_sentences 1
 ```
