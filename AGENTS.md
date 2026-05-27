@@ -3,6 +3,7 @@
 ## Repository Shape
 - This repo is a Bun/TypeScript OpenCode TUI plugin; the plugin entrypoint is `src/index.ts` and `package.json` exports `./src/index.ts` for both `.` and `./tui`.
 - Local OpenCode source is available at `~/adunne09/opencode/` when plugin API or TUI behavior needs source-level investigation.
+- Local OpenCode data, including the database, lives under `~/.local/share/opencode/`.
 - `speech-to-speech/` is a Git submodule, not vendored code. Commit changes inside that repo first, then stage the updated submodule pointer in this parent repo.
 - Clone/setup must include submodules: `git submodule update --init --recursive` for existing checkouts.
 
