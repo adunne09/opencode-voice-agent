@@ -23,6 +23,7 @@ const SPEECH_LOG_FILE =
   "/Users/alexdunne/adunne09/opencode-voice-agent/speech-to-speech.log";
 const SPEECH_TO_SPEECH_DIR = `${import.meta.dir}/../speech-to-speech`;
 const VOICE_DEVICE_SETTINGS_KEY = "voice.deviceSettings";
+const VOICE_INTERRUPT_ENABLED_KEY = "voice.interruptEnabled";
 const OPENCODE_SSE_EVENT_TYPES = [
   "session.error",
   "message.updated",
@@ -288,6 +289,35 @@ async function setVoiceEnabled(enabled: boolean) {
   return result;
 }
 
+function savedInterruptEnabled(api: TuiPluginApi) {
+  const saved = api.kv.get<boolean | undefined>(VOICE_INTERRUPT_ENABLED_KEY);
+  return typeof saved === "boolean" ? saved : true;
+}
+
+function saveInterruptEnabled(api: TuiPluginApi, enabled: boolean) {
+  api.kv.set(VOICE_INTERRUPT_ENABLED_KEY, enabled);
+}
+
+async function interruptEnabled() {
+  return (
+    await json<{ enabled: boolean }>(
+      `${PIPELINE_CONTROL_URL}/pipeline/interrupts/enabled`,
+    )
+  ).enabled;
+}
+
+async function setInterruptEnabled(enabled: boolean) {
+  const result = await json<{ enabled: boolean }>(
+    `${PIPELINE_CONTROL_URL}/pipeline/interrupts/enabled`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    },
+  );
+  await log(`interrupts enabled=${result.enabled}`);
+  return result;
+}
+
 function savedDeviceSettings(api: TuiPluginApi): SavedDeviceSettings {
   const saved = api.kv.get<SavedDeviceSettings | undefined>(
     VOICE_DEVICE_SETTINGS_KEY,
@@ -329,6 +359,13 @@ async function applySavedDeviceSettings(api: TuiPluginApi) {
   await setAudioSettings(settings);
 }
 
+async function applySavedVoiceSettings(api: TuiPluginApi) {
+  await Promise.all([
+    applySavedDeviceSettings(api),
+    setInterruptEnabled(savedInterruptEnabled(api)),
+  ]);
+}
+
 async function setOpencodeSession(sessionID: string | null) {
   const result = await json<{ session_id: string | null }>(
     `${OPENCODE_CONTROL_URL}/opencode/session`,
@@ -358,6 +395,7 @@ async function messageCount(api: TuiPluginApi, sessionID: string) {
 async function serviceReady() {
   try {
     await isVoiceEnabled();
+    await interruptEnabled();
     await json<{ session_id: string | null }>(
       `${OPENCODE_CONTROL_URL}/opencode/session`,
     );
@@ -407,7 +445,7 @@ function startSpeechToSpeech(
   const ensureStarted = async () => {
     await ensureOpencodeProxy();
     if (await serviceReady()) {
-      await applySavedDeviceSettings(api);
+      await applySavedVoiceSettings(api);
       return;
     }
     if (api.lifecycle.signal.aborted)
@@ -441,7 +479,7 @@ function startSpeechToSpeech(
           void log(`speech-to-speech exited code=${code}`);
         });
         await waitForServiceReady();
-        await applySavedDeviceSettings(api);
+        await applySavedVoiceSettings(api);
         await log(`speech-to-speech ready baseUrl=${OPENCODE_PROXY_URL}`);
       })().finally(() => {
         starting = undefined;
@@ -551,8 +589,9 @@ async function showVoiceSettings(
     audioSettings(),
   ]);
   const desired = settings.desired;
+  const interruptsEnabled = await interruptEnabled();
   api.ui.dialog.replace(() =>
-    api.ui.DialogSelect<"input" | "output" | "reset">({
+    api.ui.DialogSelect<"input" | "output" | "interrupts" | "reset">({
       title: "Voice settings",
       options: [
         {
@@ -566,6 +605,13 @@ async function showVoiceSettings(
           description: "Change the voice output device",
         },
         {
+          title: `Interrupts: ${interruptsEnabled ? "On" : "Off"}`,
+          value: "interrupts",
+          description: interruptsEnabled
+            ? "Disable barge-in while voice responses play"
+            : "Enable barge-in while voice responses play",
+        },
+        {
           title: "Reset to system defaults",
           value: "reset",
           description: "Clear selected microphone and speaker",
@@ -577,6 +623,18 @@ async function showVoiceSettings(
           saveDeviceSettings(api, next);
           void setAudioSettings(next).then(() =>
             api.ui.toast({ variant: "success", message: "Voice devices reset" }),
+          );
+          api.ui.dialog.clear();
+          return;
+        }
+        if (option.value === "interrupts") {
+          const enabled = !interruptsEnabled;
+          saveInterruptEnabled(api, enabled);
+          void setInterruptEnabled(enabled).then(() =>
+            api.ui.toast({
+              variant: "success",
+              message: `Voice interrupts ${enabled ? "enabled" : "disabled"}`,
+            }),
           );
           api.ui.dialog.clear();
           return;
