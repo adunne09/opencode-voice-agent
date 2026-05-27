@@ -187,43 +187,61 @@ function command(api: TuiPluginApi) {
   ];
 }
 
-function startOpencodeProxy(api: TuiPluginApi) {
-  const server = Bun.serve({
-    hostname: OPENCODE_PROXY_HOST,
-    port: OPENCODE_PROXY_PORT,
-    fetch: async (request) => {
-      const incoming = new URL(request.url);
-      if (request.method === "GET" && incoming.pathname === "/event") {
-        void log(
-          `proxy ${request.method} ${incoming.pathname}${incoming.search} -> synthesized TUI event stream`,
-        );
-        return startOpencodeEventStream(api);
-      }
-      const target = new URL(
-        incoming.pathname + incoming.search,
-        opencodeBaseUrl(api),
+function createOpencodeProxyStarter(api: TuiPluginApi) {
+  let server: ReturnType<typeof Bun.serve> | undefined;
+  let started = false;
+
+  const ensureStarted = async () => {
+    if (started) return;
+    try {
+      server = Bun.serve({
+        hostname: OPENCODE_PROXY_HOST,
+        port: OPENCODE_PROXY_PORT,
+        fetch: async (request) => {
+          const incoming = new URL(request.url);
+          if (request.method === "GET" && incoming.pathname === "/event") {
+            void log(
+              `proxy ${request.method} ${incoming.pathname}${incoming.search} -> synthesized TUI event stream`,
+            );
+            return startOpencodeEventStream(api);
+          }
+          const target = new URL(
+            incoming.pathname + incoming.search,
+            opencodeBaseUrl(api),
+          );
+          void log(
+            `proxy ${request.method} ${incoming.pathname}${incoming.search} -> ${target.toString()}`,
+          );
+          try {
+            const response = await opencodeFetch(api)(new Request(target, request));
+            void log(
+              `proxy response ${request.method} ${incoming.pathname} status=${response.status} content-type=${response.headers.get("content-type") ?? ""}`,
+            );
+            return response;
+          } catch (error) {
+            void log(
+              `proxy error ${request.method} ${incoming.pathname}: ${error instanceof Error ? error.stack : String(error)}`,
+            );
+            throw error;
+          }
+        },
+      });
+      started = true;
+      await log(
+        `started opencode proxy url=${OPENCODE_PROXY_URL} target=${opencodeBaseUrl(api)}`,
       );
-      void log(
-        `proxy ${request.method} ${incoming.pathname}${incoming.search} -> ${target.toString()}`,
+    } catch (error) {
+      await log(
+        `proxy start error=${error instanceof Error ? error.stack : String(error)}`,
       );
-      try {
-        const response = await opencodeFetch(api)(new Request(target, request));
-        void log(
-          `proxy response ${request.method} ${incoming.pathname} status=${response.status} content-type=${response.headers.get("content-type") ?? ""}`,
-        );
-        return response;
-      } catch (error) {
-        void log(
-          `proxy error ${request.method} ${incoming.pathname}: ${error instanceof Error ? error.stack : String(error)}`,
-        );
-        throw error;
-      }
-    },
-  });
-  void log(
-    `started opencode proxy url=${OPENCODE_PROXY_URL} target=${opencodeBaseUrl(api)}`,
-  );
-  api.lifecycle.onDispose(() => server.stop(true));
+      throw new Error(
+        `Could not start voice opencode proxy on ${OPENCODE_PROXY_URL}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  };
+
+  api.lifecycle.onDispose(() => server?.stop(true));
+  return ensureStarted;
 }
 
 function currentSessionID(api: TuiPluginApi) {
@@ -378,12 +396,16 @@ function pipeToLog(stream: unknown, label: string) {
   );
 }
 
-function startSpeechToSpeech(api: TuiPluginApi) {
+function startSpeechToSpeech(
+  api: TuiPluginApi,
+  ensureOpencodeProxy: () => Promise<void>,
+) {
   let subprocess: Bun.Subprocess | undefined;
   let exited = false;
   let starting: Promise<void> | undefined;
 
   const ensureStarted = async () => {
+    await ensureOpencodeProxy();
     if (await serviceReady()) {
       await applySavedDeviceSettings(api);
       return;
@@ -427,12 +449,6 @@ function startSpeechToSpeech(api: TuiPluginApi) {
     }
     await starting;
   };
-
-  void ensureStarted().catch((error) =>
-    log(
-      `start error=${error instanceof Error ? error.message : String(error)}`,
-    ),
-  );
 
   api.lifecycle.onDispose(() => {
     subprocess?.kill();
@@ -576,8 +592,8 @@ async function showVoiceSettings(
 }
 
 const tui: TuiPlugin = async (api) => {
-  startOpencodeProxy(api);
-  const ensureSpeechToSpeech = startSpeechToSpeech(api);
+  const ensureOpencodeProxy = createOpencodeProxyStarter(api);
+  const ensureSpeechToSpeech = startSpeechToSpeech(api, ensureOpencodeProxy);
   const [status, setStatus] = createSignal<VoiceStatus>(idleStatus);
   api.slots.register(voiceIndicator(status));
   void refreshStatus(setStatus);
