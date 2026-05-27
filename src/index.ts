@@ -166,7 +166,7 @@ function command(api: TuiPluginApi) {
     "--llm_backend",
     "opencode",
     "--model_name",
-    "openai/gpt-5.5",
+    "opencode/kimi-k2.5",
     "--opencode_base_url",
     OPENCODE_PROXY_URL,
     "--opencode_control_port",
