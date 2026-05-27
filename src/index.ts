@@ -24,6 +24,31 @@ const SPEECH_LOG_FILE =
 const SPEECH_TO_SPEECH_DIR = `${import.meta.dir}/../speech-to-speech`;
 const VOICE_DEVICE_SETTINGS_KEY = "voice.deviceSettings";
 const VOICE_INTERRUPT_ENABLED_KEY = "voice.interruptEnabled";
+const SPANISH_CURRICULUM_FILE = "spanish-curriculum.md";
+const SPANISH_ONBOARDING_PROMPT = `You are onboarding the user for a Spanish learning program.
+
+Goal: thoroughly learn why the user wants to learn Spanish, assess their current level through a bilingual conversation, then create a three-month curriculum with weekly lessons that directly helps them reach their goal.
+
+Run the onboarding as an interactive conversation before writing anything to disk:
+
+1. Start by asking why they want to learn Spanish. Ask follow-up questions until you understand the user's specific goal, motivation, timeline, context, preferred learning style, available weekly time, speaking/listening/reading/writing priorities, and any constraints.
+2. Mix English and Spanish throughout the conversation. Begin mostly in English with simple Spanish, then adapt the Spanish difficulty based on the user's responses.
+3. Assess their Spanish level naturally. Ask them to answer short prompts in Spanish, translate simple sentences both directions, and react to short Spanish phrases. Do not make it feel like a test.
+4. Keep asking until you have enough evidence to classify their level and design a curriculum. Do not assume their level from a single answer.
+5. Once the onboarding is complete, write ${SPANISH_CURRICULUM_FILE} in Markdown.
+
+The Markdown file must include:
+
+- Learner goal summary
+- Motivation and constraints
+- Assessed Spanish level with evidence from the conversation
+- Three-month outcome target
+- 12 weekly lessons, grouped by month
+- For each week: theme, grammar focus, vocabulary focus, listening practice, speaking practice, reading/writing practice, homework, and a measurable milestone
+- A suggested weekly schedule based on the user's available time
+- A short checkpoint plan for adjusting the curriculum after weeks 4 and 8
+
+Do not write ${SPANISH_CURRICULUM_FILE} until the user confirms the onboarding answers are complete enough or you have clearly summarized what you learned and the user agrees.`;
 const OPENCODE_SSE_EVENT_TYPES = [
   "session.error",
   "message.updated",
@@ -390,6 +415,21 @@ async function messageCount(api: TuiPluginApi, sessionID: string) {
     { throwOnError: true },
   );
   return result.data.length;
+}
+
+async function startSpanishOnboarding(api: TuiPluginApi) {
+  const session = await api.client.session.create(
+    { title: "Spanish Tutor Onboarding" },
+    { throwOnError: true },
+  );
+  api.route.navigate("session", { sessionID: session.data.id });
+  await api.client.session.promptAsync(
+    {
+      sessionID: session.data.id,
+      parts: [{ type: "text", text: SPANISH_ONBOARDING_PROMPT }],
+    },
+    { throwOnError: true },
+  );
 }
 
 async function serviceReady() {
@@ -774,6 +814,31 @@ const tui: TuiPlugin = async (api) => {
             });
             await log(
               `voice.settings error=${error instanceof Error ? error.stack : String(error)}`,
+            );
+          }
+        },
+      },
+      {
+        namespace: "palette",
+        name: "spanish.onboarding",
+        title: "Spanish tutor onboarding",
+        desc: `Assess Spanish level and write ${SPANISH_CURRICULUM_FILE}`,
+        slashName: "spanish-onboarding",
+        run: async () => {
+          try {
+            await log("spanish.onboarding invoked");
+            await startSpanishOnboarding(api);
+            api.ui.toast({
+              variant: "success",
+              message: "Spanish tutor onboarding started",
+            });
+          } catch (error) {
+            api.ui.toast({
+              variant: "error",
+              message: error instanceof Error ? error.message : String(error),
+            });
+            await log(
+              `spanish.onboarding error=${error instanceof Error ? error.stack : String(error)}`,
             );
           }
         },
